@@ -2,15 +2,20 @@
 
 #include <iostream>
 #include <vector>
+#include <array>
 #include <random>
 #include <algorithm>
+
+#include <cuda_runtime.h>
 
 using namespace std;
 
 namespace Neural_Network
 {
-	//Definitions
+	//Activation Funcs
 	typedef double (*activation_func) (double);
+
+	double Relu(double x);
 
 	//
 	struct Connection
@@ -21,50 +26,55 @@ namespace Neural_Network
 		double weight;
 	};
 	
-	class ConnectionHandler
+	class Layer;
+
+	class ConnectionHandler //Complete Connection
 	{
 	public:
-		ConnectionHandler();
+		ConnectionHandler(Layer& first_layer, Layer& second_layer);
 	
 	private:
 		vector<Connection> connections;
 	};
 	
 	//
-	class Node
+	struct Node
 	{
-	public:
+		unsigned int ID;
+		double bias;
+
 		Node();
 		Node(activation_func act_func);
 	
 	private:
-		unsigned int ID;
-		double bias;
-	
 		activation_func act_func;
 	};
 	
 	class Layer
 	{
 	public:
-		Layer();
+		Layer(size_t nodeCount);
 	
+		void SetConnectionHandler(ConnectionHandler* conn_handler);
+
+		unsigned int GetNodeID(size_t index) const;
+
+		size_t NodeCount() const;
 	private:
 		vector<Node> nodes;
-		ConnectionHandler* ConnectionHandler;
+		ConnectionHandler* connectionHandler;
 	};
 	
 	//
 	class NeuralNetwork
 	{
 	public:
-		NeuralNetwork();
+		NeuralNetwork(vector<size_t> layer_sizes);
 
 	private:
 		vector<Layer> layers;
 		vector<ConnectionHandler> connection_handlers;
 	};
-
 
 	//ID Handler
 
@@ -81,5 +91,19 @@ namespace Neural_Network
 	};
 
 	//Random
+	class Random
+	{
+	public:
+		static Random& GetInstance();
 
+		double RandomDouble(); // [-1, 1]
+
+	private:
+		Random();
+
+		mt19937 gen;
+		uniform_real_distribution<double> rand;
+	};
 }
+
+void LaunchPrintConnection(Neural_Network::Connection* c_vec);
