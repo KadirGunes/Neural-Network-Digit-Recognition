@@ -5,20 +5,24 @@ using namespace Neural_Network;
 //Activation Functions
 double Neural_Network::Relu(double x)
 {
-	return (x > 0) ? x : 0;
+	return (x > 0.0) ? x : 0.0;
 }
 
+double Neural_Network::Normalize(double x)
+{
+	return x / 255.0;
+}
 
 //Neural Network
-NeuralNetwork::NeuralNetwork(vector<size_t> layer_sizes)
+NeuralNetwork::NeuralNetwork(vector<size_t> layer_sizes, vector<activation_func> act_func_per_layer)
 {
 	vector<Layer> layers{};
 	vector<ConnectionHandler> connectionHandlers{};
 
 	//
-	for (auto size : layer_sizes)
+	for (size_t i = 0; i < layer_sizes.size(); i++)
 	{
-		layers.push_back(Layer{size});
+		layers.push_back(Layer{ layer_sizes.at(i), act_func_per_layer.at(i)});
 	}
 
 	for (size_t i = 0; i < layers.size() - 1; i++)
@@ -32,44 +36,63 @@ NeuralNetwork::NeuralNetwork(vector<size_t> layer_sizes)
 
 
 //Connection & ConnectionHandler
-Connection::Connection(unsigned int first_node, unsigned int second_node) : nodes{first_node, second_node}
-{
-	this->weight = Random::GetInstance().RandomDouble();
-}
-
 ConnectionHandler::ConnectionHandler(Layer& first_layer, Layer& second_layer)
 {
-	vector<Connection> connections{};
+	vector<double> connections{};
 
 	for (size_t i = 0; i < first_layer.NodeCount(); i++)
 		for (size_t j = 0; j < second_layer.NodeCount(); j++)
 		{
-			connections.push_back(Connection{first_layer.GetNodeID(i), second_layer.GetNodeID(j)});
+			connections.push_back(Random::GetInstance().RandomDouble());
 		}
 
 	this->connections = move(connections);
 }
 
+double* ConnectionHandler::ConnectionsData()
+{
+	return this->connections.data();
+}
+
+size_t ConnectionHandler::ConnectionCount() const
+{
+	return this->connections.size();
+}
 
 //Node
 Node::Node(activation_func act_func)
 {
-	this->ID = IDHandler::GetInstance().GetID();
 	this->bias = Random::GetInstance().RandomDouble();
 	this->act_func = act_func;
 }
 
-Node::Node() : Node(nullptr) {}
+Node::Node(activation_func act_func, double bias)
+{
+	this->bias = bias;
+	this->act_func = act_func;
+}
 
 
 //Layer
-Layer::Layer(size_t nodeCount)
+Layer::Layer(size_t nodeCount, activation_func act_func, double bias)
 {
 	vector<Node> nodes{};
 
 	for (size_t i = 0; i < nodeCount; i++)
 	{
-		nodes.push_back({Node{Relu}});
+		nodes.push_back({Node{act_func, bias}});
+	}
+
+	this->nodes = move(nodes);
+}
+
+Layer::Layer(size_t nodeCount, activation_func act_func)
+{
+	vector<Node> nodes{};
+
+	for (size_t i = 0; i < nodeCount; i++)
+	{
+		nodes.push_back({ Node{act_func} });
 	}
 
 	this->nodes = move(nodes);
@@ -86,9 +109,9 @@ void Layer::SetConnectionHandler(ConnectionHandler* conn_handler)
 	this->connectionHandler = conn_handler;
 }
 
-inline unsigned int Layer::GetNodeID(size_t index) const
+inline Node Layer::GetNode(size_t index) const
 {
-	return this->nodes.at(index).ID;
+	return this->nodes.at(index);
 }
 
 inline size_t Layer::NodeCount() const
@@ -96,34 +119,10 @@ inline size_t Layer::NodeCount() const
 	return this->nodes.size();
 }
 
-
-//ID Handler
-IDHandler& IDHandler::GetInstance()
+Node* Layer::GetNodesData()
 {
-	static IDHandler id_handler;
-
-	return id_handler;
+	return this->nodes.data();
 }
-
-unsigned int IDHandler::GetID()
-{
-	unsigned int id = 0;
-
-	//If all possible id values is owned then program doesn't break fix it later
-	do
-	{
-		if ( !(find(this->owned_ids.begin(), this->owned_ids.end(), id) != this->owned_ids.end()) )
-		{
-			this->owned_ids.push_back(id);
-
-			return id;
-		}
-
-		id++;
-
-	} while (true);
-}
-
 
 //Random
 Random::Random()

@@ -8,6 +8,8 @@
 
 #include <cuda_runtime.h>
 
+#include "DataStorage.h"
+
 using namespace std;
 
 namespace Neural_Network
@@ -16,16 +18,8 @@ namespace Neural_Network
 	typedef double (*activation_func) (double);
 
 	double Relu(double x);
+	double Normalize(double x);
 
-	//
-	struct Connection
-	{
-		Connection(unsigned int first_node, unsigned int second_node);
-
-		unsigned int nodes[2];
-		double weight;
-	};
-	
 	class Layer;
 
 	class ConnectionHandler //Complete Connection
@@ -33,33 +27,41 @@ namespace Neural_Network
 	public:
 		ConnectionHandler(Layer& first_layer, Layer& second_layer);
 	
+		size_t ConnectionCount() const;
+		
+		//GPU
+		double* ConnectionsData();
+
 	private:
-		vector<Connection> connections;
+		vector<double> connections;
 	};
 	
 	//
 	struct Node
 	{
-		unsigned int ID;
 		double bias;
-
-		Node();
-		Node(activation_func act_func);
-	
-	private:
 		activation_func act_func;
+
+
+		Node(activation_func act_func);
+		Node(activation_func act_func, double bias);
 	};
 	
 	class Layer
 	{
 	public:
-		Layer(size_t nodeCount);
+		Layer(size_t nodeCount, activation_func act_func);
+		Layer(size_t nodeCount, activation_func act_func, double bias);
 	
 		void SetConnectionHandler(ConnectionHandler* conn_handler);
 
-		unsigned int GetNodeID(size_t index) const;
+		Node GetNode(size_t index) const;
 
 		size_t NodeCount() const;
+
+		//GPU
+		Node* GetNodesData();
+
 	private:
 		vector<Node> nodes;
 		ConnectionHandler* connectionHandler;
@@ -69,25 +71,15 @@ namespace Neural_Network
 	class NeuralNetwork
 	{
 	public:
-		NeuralNetwork(vector<size_t> layer_sizes);
+		NeuralNetwork(vector<size_t> layer_sizes, vector<activation_func> act_func_per_layer);
+
+		void Train(string features_path, string target_path);
+
+		//GPU-Side
 
 	private:
 		vector<Layer> layers;
 		vector<ConnectionHandler> connection_handlers;
-	};
-
-	//ID Handler
-
-	//add feature to free owned ones
-	class IDHandler
-	{
-	public:
-		static IDHandler& GetInstance();
-
-		unsigned int GetID();
-
-	private:
-		vector<unsigned int> owned_ids{};
 	};
 
 	//Random
@@ -105,5 +97,3 @@ namespace Neural_Network
 		uniform_real_distribution<double> rand;
 	};
 }
-
-void LaunchPrintConnection(Neural_Network::Connection* c_vec);
