@@ -28,7 +28,7 @@ __device__ double d_Last(double x, double sum)
 	return exp(x) / sum;
 }
 
-// Backbone
+//ForwardPass
 __global__ void ForwardPassBegin(Node* l0, uint8_t* pixels, double* layer0_output)
 {
 	layer0_output[threadIdx.x] = d_Normalize(pixels[threadIdx.x] + l0[threadIdx.x].bias);
@@ -55,6 +55,7 @@ __global__ void ForwardPassEnd(Node* l0, size_t size_l0, Node* l1, size_t size_l
 		weigthed_sum += layer0_output[i] * GetConnectionWeigth(connection, size_l1, i, threadIdx.x);
 	}
 
+	//Change from line 59 to 69 (idea: use some sort of static double ??)
 	layer1_output[threadIdx.x] = weigthed_sum;
 
 	//Syncronize threads
@@ -69,8 +70,43 @@ __global__ void ForwardPassEnd(Node* l0, size_t size_l0, Node* l1, size_t size_l
 	layer1_output[threadIdx.x] = d_Last(weigthed_sum + l0[threadIdx.x].bias, sum);
 }
 
-//
-__global__ void PrintConnection(double* img)
+//Backpropagation
+
+//Note: After adding choosing activation and loss functions, this code has to be change.
+__global__ void Improve_OutputNodes_Bias(Node* l, size_t l_size, double* l_roc, double* output, uint8_t* label)
+{
+	double roc = 0.0;
+
+	if (threadIdx.x == *label)
+	{
+		roc = output[threadIdx.x] - 1.0;
+	}
+	else
+	{
+		roc = output[threadIdx.x];
+	}
+
+	l_roc[threadIdx.x] = roc;
+	l[threadIdx.x].bias -= 0.1 * roc;
+}
+
+__global__ void Improve_HiddenNodes_Bias(Node* l0, Node* l1, size_t size_1, double* l0_roc, double* l1_roc, double* connection, double* output)
+{
+	double sum = 0.0;
+
+	for (size_t i = 0; i < size_1; i++)
+	{
+		sum += l1_roc[i] * GetConnectionWeigth(connection, size_1, threadIdx.x, i);
+	}
+	
+	double roc = (output[threadIdx.x] > 0.0) ? sum : 0.0;
+	
+	l0_roc[threadIdx.x] = roc;
+	l0[threadIdx.x].bias -= 0.1 * roc;
+}
+
+//Temp
+__global__ void PrintConnection(uint8_t* img)
 {
 	for (unsigned int i = 0; i < 784; i++)
 	{
@@ -90,9 +126,9 @@ __global__ void PrintConnection(double* img)
 	}
 }
 
-__global__ void Print(double* img)
+__global__ void Print(double* img, unsigned int n)
 {
-	for (unsigned int i = 0; i < 10; i++)
+	for (unsigned int i = 0; i < n; i++)
 	{
 		printf("%f\n", img[i]);
 	}
@@ -105,6 +141,7 @@ __global__ void Test(Node* n)
 
 
 //Read DataSet
+//Free train_imagesData
 void DataReading(string features_path, string target_path, uint8_t** pixels, uint8_t** labels)
 {
 	vector<ImageData> train_images = Read_DataSet(features_path, target_path);
@@ -131,6 +168,16 @@ void ReadNodes(vector<Layer> layers, vector<Node*>& d_nodes)
 	}
 }
 
+void Create_ROCs_of_Nodes(vector<Layer> layers, vector<double*>& d_nodes)
+{
+	for (int i = 0; i < layers.size(); i++)
+	{
+		d_nodes.push_back(nullptr);
+
+		cudaMalloc(&d_nodes[i], layers.at(i).NodeCount() * sizeof(double));
+	}
+}
+
 void ReadConnections(vector<ConnectionHandler> connection_handlers, vector<double*>& d_connections)
 {
 	for (int i = 0; i < connection_handlers.size(); i++)
@@ -141,13 +188,15 @@ void ReadConnections(vector<ConnectionHandler> connection_handlers, vector<doubl
 		cudaMemcpy(d_connections[i], connection_handlers.at(i).ConnectionsData(), connection_handlers.at(i).ConnectionCount() * sizeof(double), cudaMemcpyHostToDevice);
 	}
 }
-//
 
+
+//Training
 void ForwardPass(const vector<Layer>& layer, const vector<ConnectionHandler>& connectionHandler, const vector<Node*>& d_nodes, const vector<double*>& d_connections, vector<double*>& outputs, uint8_t* pixels)
 {
 	ForwardPassBegin<<<1, 784>>>(d_nodes.at(0), pixels, outputs.at(0));
 	cudaDeviceSynchronize();
 
+	
 	for (size_t i = 0; i < d_nodes.size() - 2; i++)
 	{
 		unsigned int threadNums = static_cast<unsigned int>(layer.at(i+1).NodeCount());
@@ -159,6 +208,7 @@ void ForwardPass(const vector<Layer>& layer, const vector<ConnectionHandler>& co
 		cudaDeviceSynchronize();
 	}
 
+	
 	size_t index = d_nodes.size() - 1;
 
 	ForwardPassEnd<<<1, 10>>> (d_nodes.at(index - 1), layer.at(index - 1).NodeCount(),
@@ -166,6 +216,25 @@ void ForwardPass(const vector<Layer>& layer, const vector<ConnectionHandler>& co
 							   d_connections.at(index - 1), connectionHandler.at(index - 1).ConnectionCount(),
 							   outputs.at(index - 1), outputs.at(index));
 	cudaDeviceSynchronize();
+}
+
+void Backpropagation(const vector<Layer>& layer, const vector<ConnectionHandler>& connectionHandler, vector<Node*>& d_nodes, vector<double*>& d_roc_nodes, vector<double*>& d_connections, const vector<double*>& outputs, uint8_t* label)
+{
+	size_t index = layer.size() - 1;
+
+	//Biases
+	Improve_OutputNodes_Bias<<<1, layer.at(index).NodeCount()>>>(d_nodes.at(index), layer.at(index).NodeCount(), d_roc_nodes.at(index), outputs.at(index), label);
+	cudaDeviceSynchronize();
+
+	for (size_t i = index - 1; i > 0; i--)
+	{
+		Improve_HiddenNodes_Bias<<<1, layer.at(i).NodeCount()>>>(d_nodes.at(i), d_nodes.at(i + 1), layer.at(i + 1).NodeCount(),
+																 d_roc_nodes.at(i), d_roc_nodes.at(i + 1), d_connections.at(i), outputs.at(i));
+		cudaDeviceSynchronize();
+	}
+
+	//Weights
+
 }
 
 void NeuralNetwork::Train(string features_path, string target_path)
@@ -180,6 +249,9 @@ void NeuralNetwork::Train(string features_path, string target_path)
 	vector<Node*> d_nodes{};
 	ReadNodes(this->layers, d_nodes);
 
+	vector<double*> d_roc_nodes{}; //roc := rate of change
+	Create_ROCs_of_Nodes(this->layers, d_roc_nodes);
+
 	//Connections
 	vector<double*> d_connections{};
 	ReadConnections(this->connection_handlers, d_connections);
@@ -193,14 +265,19 @@ void NeuralNetwork::Train(string features_path, string target_path)
 		cudaMalloc(&outputs[i], this->layers.at(i).NodeCount() * sizeof(double));
 	}
 
-	//Forward Pass
-	for (size_t i = 0; i < 10000; i++)
+	//Forward Pass & Backpropagation
+	for (size_t i = 0; i < 1; i++)
 	{
 		ForwardPass(this->layers, this->connection_handlers, d_nodes, d_connections, outputs, pixels + 784 * i);
+
+		//Backpropation
+		Backpropagation(this->layers, this->connection_handlers, d_nodes, d_roc_nodes, d_connections, outputs, labels + i);
 	}
 	
-
-	Print <<<1, 1 >>> (outputs.at(3));
+	//Test (Temp)
+	Print<<<1, 1 >>> (d_roc_nodes.at(2), 64);
+	cudaDeviceSynchronize();
+	PrintConnection<<<1, 1 >>> (pixels);
 	cudaDeviceSynchronize();
 
 	//Free
@@ -210,6 +287,11 @@ void NeuralNetwork::Train(string features_path, string target_path)
 	for (int i = 0; i < this->layers.size(); i++)
 	{
 		cudaFree(d_nodes[i]);
+	}
+
+	for (int i = 0; i < this->layers.size(); i++)
+	{
+		cudaFree(d_roc_nodes[i]);
 	}
 
 	for (int i = 0; i < this->connection_handlers.size(); i++)
