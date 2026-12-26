@@ -73,9 +73,9 @@ namespace Neural_Network
 	public:
 		NeuralNetwork(vector<size_t> layer_sizes, vector<activation_func> act_func_per_layer);
 
-		void Train(string features_path, string target_path);
 
 		//GPU-Side
+		void Train(string train_features_path, string train_target_path, string test_features_path, string test_target_path);
 
 	private:
 		vector<Layer> layers;

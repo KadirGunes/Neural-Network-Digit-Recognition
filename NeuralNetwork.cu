@@ -31,7 +31,7 @@ __device__ double d_Last(double x, double sum)
 //ForwardPass
 __global__ void ForwardPassBegin(Node* l0, uint8_t* pixels, double* layer0_output)
 {
-	layer0_output[threadIdx.x] = d_Normalize(pixels[threadIdx.x] + l0[threadIdx.x].bias);
+	layer0_output[threadIdx.x] = d_Normalize(pixels[threadIdx.x]);
 }
 
 __global__ void ForwardPassIterate(Node* l0, size_t size_l0, Node* l1, size_t size_l1, double* connection, size_t size_connection, double* layer0_output, double* layer1_output)
@@ -43,7 +43,7 @@ __global__ void ForwardPassIterate(Node* l0, size_t size_l0, Node* l1, size_t si
 		weigthed_sum += layer0_output[i] * GetConnectionWeigth(connection, size_l1, i, threadIdx.x);
 	}
 
-	layer1_output[threadIdx.x] = d_Relu(weigthed_sum + l0[threadIdx.x].bias);
+	layer1_output[threadIdx.x] = d_Relu(weigthed_sum + l1[threadIdx.x].bias);
 }
 
 __global__ void ForwardPassEnd(Node* l0, size_t size_l0, Node* l1, size_t size_l1, double* connection, size_t size_connection, double* layer0_output, double* layer1_output)
@@ -61,13 +61,19 @@ __global__ void ForwardPassEnd(Node* l0, size_t size_l0, Node* l1, size_t size_l
 	//Syncronize threads
 	__syncthreads();
 
+	//double maxZ = layer1_output[0];
+	//for (size_t i = 1; i < size_l1; i++)
+	//	maxZ = fmax(maxZ, layer1_output[i]);
+
 	double sum = 0.0;
 	for (size_t i = 0; i < size_l1; i++)
 	{
-		sum += exp(layer1_output[threadIdx.x]);
+		sum += exp(layer1_output[i] + l1[i].bias);// - maxZ);
 	}
 
-	layer1_output[threadIdx.x] = d_Last(weigthed_sum + l0[threadIdx.x].bias, sum);
+	__syncthreads();
+
+	layer1_output[threadIdx.x] = d_Last(weigthed_sum + l1[threadIdx.x].bias, sum);// -maxZ, sum);
 }
 
 //Backpropagation
@@ -87,7 +93,7 @@ __global__ void Improve_OutputNodes_Bias(Node* l, size_t l_size, double* l_roc, 
 	}
 
 	l_roc[threadIdx.x] = roc;
-	l[threadIdx.x].bias -= 0.1 * roc;
+	l[threadIdx.x].bias -= 0.01 * roc;
 }
 
 __global__ void Improve_HiddenNodes_Bias(Node* l0, Node* l1, size_t size_1, double* l0_roc, double* l1_roc, double* connection, double* output)
@@ -102,10 +108,39 @@ __global__ void Improve_HiddenNodes_Bias(Node* l0, Node* l1, size_t size_1, doub
 	double roc = (output[threadIdx.x] > 0.0) ? sum : 0.0;
 	
 	l0_roc[threadIdx.x] = roc;
-	l0[threadIdx.x].bias -= 0.1 * roc;
+	l0[threadIdx.x].bias -= 0.01 * roc;
 }
 
+__global__ void Improve_ConnectionWeights(double* output, double* connection, size_t size_connection, double* l_roc, size_t size_l)
+{
+	size_t index = blockIdx.x * 512 + threadIdx.x;
+
+	if (index >= size_connection)
+		return;
+
+	size_t output_index = index / size_l;
+	size_t roc_index = index % size_l;
+
+	connection[index] -= 0.01 * output[output_index] * l_roc[roc_index];
+}
+
+
 //Temp
+__global__ void Accuracy(size_t* acc, double* output, size_t size_output, uint8_t* label)
+{
+	//Find the output node index with the highest prob.
+	uint8_t index = 0;
+	for (uint8_t i = 1; i < size_output; i++)
+		index = (output[i] > output[index]) ? i : index;
+
+	*acc += (index == *label) ? 1 : 0;
+}
+
+__global__ void PrintAccuracy(size_t* label)
+{
+	printf("Accuracy: %d\n", *label);
+}
+
 __global__ void PrintConnection(uint8_t* img)
 {
 	for (unsigned int i = 0; i < 784; i++)
@@ -141,18 +176,19 @@ __global__ void Test(Node* n)
 
 
 //Read DataSet
-//Free train_imagesData
 void DataReading(string features_path, string target_path, uint8_t** pixels, uint8_t** labels)
 {
-	vector<ImageData> train_images = Read_DataSet(features_path, target_path);
+	vector<ImageData> images = Read_DataSet(features_path, target_path);
 
-	cudaMalloc(pixels, 784 * sizeof(uint8_t) * train_images.size());
-	cudaMalloc(labels, sizeof(uint8_t) * train_images.size());
+	cudaMalloc(pixels, 784 * sizeof(uint8_t) * images.size());
+	cudaMalloc(labels, sizeof(uint8_t) * images.size());
 
-	for (int i = 0; i < train_images.size(); i++)
+	for (int i = 0; i < images.size(); i++)
 	{
-		cudaMemcpy(*pixels + i * 784 * sizeof(uint8_t), train_images.at(i).raw_data, 784 * sizeof(uint8_t), cudaMemcpyHostToDevice);
-		cudaMemcpy(*labels + i * sizeof(uint8_t), &train_images.at(i).label, sizeof(uint8_t), cudaMemcpyHostToDevice);
+		cudaMemcpy(*pixels + i * 784 * sizeof(uint8_t), images.at(i).raw_data, 784 * sizeof(uint8_t), cudaMemcpyHostToDevice);
+		cudaMemcpy(*labels + i * sizeof(uint8_t), &images.at(i).label, sizeof(uint8_t), cudaMemcpyHostToDevice);
+
+		free(images.at(i).raw_data);
 	}
 }
 
@@ -223,27 +259,37 @@ void Backpropagation(const vector<Layer>& layer, const vector<ConnectionHandler>
 	size_t index = layer.size() - 1;
 
 	//Biases
-	Improve_OutputNodes_Bias<<<1, layer.at(index).NodeCount()>>>(d_nodes.at(index), layer.at(index).NodeCount(), d_roc_nodes.at(index), outputs.at(index), label);
+	Improve_OutputNodes_Bias<<<1, (unsigned int)layer.at(index).NodeCount()>>>(d_nodes.at(index), layer.at(index).NodeCount(), d_roc_nodes.at(index), outputs.at(index), label);
 	cudaDeviceSynchronize();
 
 	for (size_t i = index - 1; i > 0; i--)
 	{
-		Improve_HiddenNodes_Bias<<<1, layer.at(i).NodeCount()>>>(d_nodes.at(i), d_nodes.at(i + 1), layer.at(i + 1).NodeCount(),
+		Improve_HiddenNodes_Bias<<<1, (unsigned int)layer.at(i).NodeCount()>>>(d_nodes.at(i), d_nodes.at(i + 1), layer.at(i + 1).NodeCount(),
 																 d_roc_nodes.at(i), d_roc_nodes.at(i + 1), d_connections.at(i), outputs.at(i));
 		cudaDeviceSynchronize();
 	}
 
-	//Weights
-
+	//Connection Weights
+	for (size_t i = 0; i < index - 1; i++)
+	{
+		unsigned int block_size = (unsigned int)ceil(connectionHandler.at(i).ConnectionCount() / 512.0);
+	
+		Improve_ConnectionWeights<<<block_size, 512>>>(outputs.at(i), d_connections.at(i), connectionHandler.at(i).ConnectionCount(), d_roc_nodes.at(i + 1), layer.at(i + 1).NodeCount());
+		cudaDeviceSynchronize();
+	}
 }
 
-void NeuralNetwork::Train(string features_path, string target_path)
+void NeuralNetwork::Train(string train_features_path, string train_target_path, string test_features_path, string test_target_path)
 {
 	//Data Reading
-	uint8_t* pixels = nullptr;
-	uint8_t* labels = nullptr;
+	uint8_t* train_pixels = nullptr;
+	uint8_t* train_labels = nullptr;
 
-	DataReading(features_path, target_path, &pixels, &labels);
+	uint8_t* test_pixels = nullptr;
+	uint8_t* test_labels = nullptr;
+
+	DataReading(train_features_path, train_target_path, &train_pixels, &train_labels);
+	DataReading(test_features_path, test_target_path, &test_pixels, &test_labels);
 
 	//Nodes
 	vector<Node*> d_nodes{};
@@ -265,24 +311,46 @@ void NeuralNetwork::Train(string features_path, string target_path)
 		cudaMalloc(&outputs[i], this->layers.at(i).NodeCount() * sizeof(double));
 	}
 
-	//Forward Pass & Backpropagation
-	for (size_t i = 0; i < 1; i++)
-	{
-		ForwardPass(this->layers, this->connection_handlers, d_nodes, d_connections, outputs, pixels + 784 * i);
+	//(temp)
+	size_t* acc;
+	cudaMalloc(&acc, sizeof(size_t));
 
-		//Backpropation
-		Backpropagation(this->layers, this->connection_handlers, d_nodes, d_roc_nodes, d_connections, outputs, labels + i);
+	//Forward Pass & Backpropagation
+	for (size_t epoch = 0; epoch < 5; epoch++)
+	{
+		for (size_t i = 0; i < 60000; i++)
+		{
+			ForwardPass(this->layers, this->connection_handlers, d_nodes, d_connections, outputs, train_pixels + 784 * i);
+
+			//Backpropation
+			Backpropagation(this->layers, this->connection_handlers, d_nodes, d_roc_nodes, d_connections, outputs, train_labels + i);
+		}
+
+		//Test (rewrite)
+		cudaMemset(acc, 0, sizeof(size_t));
+
+		for (size_t i = 0; i < 10000; i++)
+		{
+			//there exist n-1 redundant array of outputs (fix later) 
+			ForwardPass(this->layers, this->connection_handlers, d_nodes, d_connections, outputs, test_pixels + 784 * i);
+
+			Accuracy << <1, 1 >> > (acc, outputs.back(), this->layers.back().NodeCount(), test_labels + i);
+			cudaDeviceSynchronize();
+		}
+
+		PrintAccuracy << <1, 1 >> > (acc);
+		cudaDeviceSynchronize();
 	}
-	
+
 	//Test (Temp)
-	Print<<<1, 1 >>> (d_roc_nodes.at(2), 64);
-	cudaDeviceSynchronize();
-	PrintConnection<<<1, 1 >>> (pixels);
+	PrintConnection<<<1, 1 >>> (train_pixels);
 	cudaDeviceSynchronize();
 
 	//Free
-	cudaFree(pixels);
-	cudaFree(labels);
+	cudaFree(acc);
+
+	cudaFree(train_pixels);
+	cudaFree(train_labels);
 
 	for (int i = 0; i < this->layers.size(); i++)
 	{
